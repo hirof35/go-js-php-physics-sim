@@ -1,0 +1,169 @@
+<!DOCTYPE html>
+<html lang="ja">
+<head>
+    <meta charset="UTF-8">
+    <title>完成版：3Layer 物理シミュレーター</title>
+    <style>
+        body { background: #1a1a1a; color: #e0e0e0; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; text-align: center; margin: 0; padding: 20px; }
+        .container { max-width: 900px; margin: 0 auto; background: #262626; padding: 20px; border-radius: 10px; box-shadow: 0 4px 15px rgba(0,0,0,0.5); }
+        canvas { background: #000; border: 2px solid #444; border-radius: 6px; display: block; margin: 20px auto; box-shadow: inset 0 0 20px rgba(0,2,2,0.8); }
+        .panel { display: flex; justify-content: space-around; flex-wrap: wrap; background: #333; padding: 15px; border-radius: 6px; margin-bottom: 10px; }
+        .block { margin: 10px; text-align: left; }
+        label { display: block; font-size: 12px; color: #aaa; margin-bottom: 5px; text-transform: uppercase; }
+        select, input, button { background: #444; color: #fff; border: 1px solid #555; padding: 8px 12px; font-size: 14px; border-radius: 4px; outline: none; }
+        button { background: #007bff; cursor: pointer; transition: 0.2s; border: none; font-weight: bold; }
+        button:hover { background: #0056b3; }
+        button:disabled { background: #555; cursor: not-allowed; }
+        .save-btn { background: #28a745; }
+        .save-btn:hover { background: #218838; }
+    </style>
+</head>
+<body>
+
+<div class="container">
+    <h2>🌌 3-Layer Orbital Simulator</h2>
+    
+    <!-- 操作パネル -->
+    <div class="panel">
+        <!-- DBからロードするセクション -->
+        <div class="block">
+            <label>1. お気に入りからロード (PHP)</label>
+            <select id="presetSelect"><option>ロード中...</option></select>
+            <button id="startBtn" disabled>🚀 シミュレーション開始</button>
+        </div>
+
+        <!-- 新しくDBへ保存するセクション -->
+        <div class="block">
+            <label>2. 現在の設定をDBへ保存 (PHP)</label>
+            <input type="text" id="newPresetName" placeholder="設定の名前を入力" value="カスタム軌道">
+            <button id="saveBtn" class="save-btn">💾 設定を保存</button>
+        </div>
+    </div>
+
+    <!-- パラメータのリアルタイム表示用 -->
+    <div style="font-size: 14px; color: #00ffcc; margin-bottom: 5px;">
+        現在の設定 ➔ 太陽の質量: <span id="currentMass">-</span> | 初速: <span id="currentVel">-</span>
+    </div>
+
+    <!-- 物理描画キャンバス -->
+    <canvas id="space" width="800" height="600"></canvas>
+</div>
+
+<script>
+    // ※各自の環境に合わせてPHPのURLを変更してください
+    const PHP_API_URL = 'http://localhost/php_code/go-js-php-physics-sim/api.php'; 
+    const GO_WS_URL = 'ws://localhost:8080/sim';
+
+    const presetSelect = document.getElementById('presetSelect');
+    const startBtn = document.getElementById('startBtn');
+    const saveBtn = document.getElementById('saveBtn');
+    const newPresetNameInput = document.getElementById('newPresetName');
+    const canvas = document.getElementById('space');
+    const ctx = canvas.getContext('2d');
+    
+    let socket = null;
+    let currentActiveMass = 5000;
+    let currentActiveVel = 5.0;
+
+    // 🪐 画面読み込み時：PHPからプリセット一覧をGET
+    function loadPresets() {
+        fetch(PHP_API_URL)
+            .then(res => res.json())
+            .then(presets => {
+                presetSelect.innerHTML = '';
+                presets.forEach(p => {
+                    const option = document.createElement('option');
+                    option.value = JSON.stringify({ mass: p.star_mass, vel: p.initial_velocity });
+                    option.textContent = `${p.preset_name} (質量:${p.star_mass} / 速さ:${p.initial_velocity})`;
+                    presetSelect.appendChild(option);
+                });
+                startBtn.disabled = false;
+                updateCurrentParamLabels();
+            })
+            .catch(err => {
+                console.error("PHPからのデータ取得エラー:", err);
+                presetSelect.innerHTML = '<option>ロード失敗 (PHP/DBを確認)</option>';
+            });
+    }
+
+    function updateCurrentParamLabels() {
+        if(!presetSelect.value) return;
+        const params = JSON.parse(presetSelect.value);
+        currentActiveMass = params.mass;
+        currentActiveVel = params.vel;
+        document.getElementById('currentMass').textContent = currentActiveMass;
+        document.getElementById('currentVel').textContent = currentActiveVel;
+    }
+
+    presetSelect.addEventListener('change', updateCurrentParamLabels);
+
+    // 🚀 ボタンクリック時：選択されたパラメータをGo言語へ投げてWebSocket開始
+    startBtn.addEventListener('click', () => {
+        if (socket) socket.close();
+
+        // 選択されているパラメータを取得
+        const params = JSON.parse(presetSelect.value);
+
+        // クエリパラメータ付きでGoのサーバーへ接続
+        socket = new WebSocket(`${GO_WS_URL}?mass=${params.mass}&v=${params.vel}`);
+
+        socket.onopen = () => console.log("Go言語の計算エンジンに接続完了");
+
+        // Goからデータが届くたびにCanvasを塗り替える (毎秒60回)
+        socket.onmessage = (event) => {
+            const planet = JSON.parse(event.data);
+            
+            // 画面を消去
+            ctx.fillStyle = 'rgba(0, 0, 0, 0.1)'; 
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            
+            // 太陽を描画 (中心)
+            ctx.beginPath();
+            ctx.arc(400, 300, 18, 0, Math.PI * 2);
+            ctx.fillStyle = '#ff6200';
+            ctx.shadowBlur = 20;
+            ctx.shadowColor = '#ff6200';
+            ctx.fill();
+            ctx.shadowBlur = 0; // シャドウをリセット
+
+            // 惑星を描画
+            ctx.beginPath();
+            ctx.arc(planet.x, planet.y, 7, 0, Math.PI * 2);
+            ctx.fillStyle = '#00f3ff';
+            ctx.fill();
+        };
+
+        socket.onclose = () => {
+            console.log("シミュレーションが終了または停止しました。");
+        };
+    });
+
+    // 💾 ボタンクリック時：現在の設定を新しくDBに保存する(PHPへPOST)
+    saveBtn.addEventListener('click', () => {
+        const name = newPresetNameInput.value.trim();
+        if(!name) return alert("設定名を入力してください");
+
+        const payload = {
+            preset_name: name,
+            star_mass: currentActiveMass,
+            initial_velocity: currentActiveVel
+        };
+
+        fetch(PHP_API_URL, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        })
+        .then(res => res.json())
+        .then(data => {
+            alert(data.message);
+            loadPresets(); // リストを更新
+        })
+        .catch(err => alert("保存に失敗しました。PHPが起動しているか確認してください。"));
+    });
+
+    // 初回ロード実行
+    loadPresets();
+</script>
+</body>
+</html>
